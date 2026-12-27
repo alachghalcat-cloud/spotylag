@@ -228,7 +228,7 @@ const ls={get(k,d){try{return JSON.parse(localStorage.getItem('nghma.'+k))??d}ca
 /* ---------- state ---------- */
 let songs=[],lists=[],byId=new Map();
 let view={n:'home'},back=[],q='',libTab=ls.get('tab','songs'),sort=ls.get('sort','new'),lim=200;
-let queue=[],base=[],qi=-1,shuffle=ls.get('shuf',false),repeat=ls.get('rep',0),from='';
+let queue=[],uq=[],base=[],qi=-1,shuffle=ls.get('shuf',false),repeat=ls.get('rep',0),from='';
 let sleepAt=0,sleepEnd=false,drag=false;
 const A=$('#au'),main=$('#main');
 const cur=()=>byId.get(queue[qi]);
@@ -336,7 +336,10 @@ function load(i,go=true,at=0,miss=0){
     start(u,go,at)}).catch(()=>toast('Lecture impossible.'));
 }
 const step=(d)=>{const n=qi+d;if(n>=0&&n<queue.length)return n;return repeat===1&&queue.length?(n+queue.length)%queue.length:-1};
-async function ahead(){const n=step(1),id=n>=0?queue[n]:null;if(nx&&nx.id!==id){URL.revokeObjectURL(nx.url);nx=null}if(!id||nx||n===qi)return;const u=await urlOf(id).catch(()=>null);if(!u)return;if(queue[step(1)]===id&&!nx)nx={id,url:u};else URL.revokeObjectURL(u)}
+/* uq: titles the listener queued by hand; they play before the rest of the list */
+const waiting=()=>uq.find(x=>byId.has(x));
+const after=()=>{const n=step(1);return waiting()??(n>=0&&n!==qi?queue[n]:null)};
+async function ahead(){const id=after();if(nx&&nx.id!==id){URL.revokeObjectURL(nx.url);nx=null}if(!id||nx)return;const u=await urlOf(id).catch(()=>null);if(!u)return;if(after()===id&&!nx)nx={id,url:u};else URL.revokeObjectURL(u)}
 const mix=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
 function playList(ids,id,name,forceMix){
   if(!ids.length)return;if(forceMix&&!shuffle){shuffle=true;ls.set('shuf',true)}
@@ -345,15 +348,16 @@ function playList(ids,id,name,forceMix){
   else{queue=ids.slice();load(id?queue.indexOf(id):0)}
 }
 const toggle=()=>{if(!cur())return songs.length&&playList(sorted(songs).map(s=>s.id),null,'Tous les titres');if(!real)return load(qi);A.paused?A.play().catch(()=>{}):A.pause()};
-const next=()=>{const n=step(1);if(n<0){A.pause();if(real)A.currentTime=0;return}if(n===qi){A.currentTime=0;A.play().catch(()=>{});return}load(n)};
+function playQueued(k){const id=uq.splice(k,1)[0];queue.splice(qi+1,0,id);load(qi+1)}
+const next=()=>{uq=uq.filter(x=>byId.has(x));if(uq.length)return playQueued(0);const n=step(1);if(n<0){A.pause();if(real)A.currentTime=0;return}if(n===qi){A.currentTime=0;A.play().catch(()=>{});return}load(n)};
 const prev=()=>{if(A.currentTime>4||step(-1)<0){A.currentTime=0;return}load(step(-1))};
 function stop(){tok++;A.pause();A.removeAttribute('src');A.load();real=false;queue=[];base=[];qi=-1;keep();paint();closeFull()}
 function setShuf(){shuffle=!shuffle;ls.set('shuf',shuffle);const c=queue[qi];if(c){if(shuffle)queue=[c,...mix(queue.filter((x,i)=>i!==qi))],qi=0;else{queue=base.filter(x=>byId.has(x));if(!queue.includes(c))queue.unshift(c);qi=queue.indexOf(c)}ahead();keep()}paint();toast(shuffle?'Lecture aléatoire activée':'Lecture aléatoire désactivée')}
 function setRep(){repeat=(repeat+1)%3;ls.set('rep',repeat);ahead();paint();toast(['Répétition désactivée','Répéter toute la liste','Répéter ce titre'][repeat])}
-const keep=()=>ls.set('last',{queue:queue.slice(0,2000),base:base.slice(0,2000),qi,from,at:real?A.currentTime:0});
+const keep=()=>ls.set('last',{queue:queue.slice(0,2000),base:base.slice(0,2000),uq:uq.slice(0,500),qi,from,at:real?A.currentTime:0});
 const like=s=>{s.like=!s.like;put('songs',s);render();paint();toast(s.like?'Ajouté aux Titres likés':'Retiré des Titres likés')};
 
-A.addEventListener('ended',()=>{if(!real)return;if(sleepEnd){sleepEnd=false;paint();return}if(repeat===2){A.currentTime=0;A.play().catch(()=>{});return}next()});
+A.addEventListener('ended',()=>{if(!real)return;if(sleepEnd){sleepEnd=false;paint();return}if(repeat===2&&!waiting()){A.currentTime=0;A.play().catch(()=>{});return}next()});
 for(const e of['play','pause'])A.addEventListener(e,()=>{if(real){icons();keep();try{navigator.mediaSession.playbackState=A.paused?'paused':'playing'}catch{}}});
 A.addEventListener('loadedmetadata',()=>{const s=cur();if(real&&s&&isFinite(A.duration)&&Math.abs((s.dur||0)-A.duration)>1){s.dur=A.duration;put('songs',s)}tick()});
 A.addEventListener('error',()=>{if(real&&A.getAttribute('src'))toast('Ce fichier ne peut pas être lu ici.')});
@@ -457,12 +461,15 @@ const addTo=id=>sheet(`<h3>Ajouter à une playlist</h3><button class="it" data-a
 function fill(id){const l=listOf(id),a=sorted(songs);if(!a.length)return $('#pick').click();sheet(`<h3>Ajouter à ${esc(l.name)}</h3><input class="field" id="fq" type="search" placeholder="Filtrer les titres" aria-label="Filtrer"><div>${a.map(s=>`<label class="it" style="margin:0;color:var(--ink);display:flex;font-size:16px" data-t="${esc(norm(s.title+' '+s.artist))}"><input type="checkbox" value="${s.id}" ${l.ids.includes(s.id)?'checked':''} style="width:22px;height:22px;margin:0;accent-color:var(--go)">${cov(s)}<span style="flex:1"><span class="t" style="display:block">${esc(s.title)}</span><small class="t dim" style="display:block">${esc(s.artist)}</small></span></label>`).join('')}</div><div class="end" style="position:sticky;bottom:-20px;background:var(--up2);padding:10px 0 20px"><button class="pill" id="okf">Enregistrer</button></div>`);
   $('#fq').oninput=e=>{const k=norm(e.target.value);$$('[data-t]',D).forEach(x=>{x.style.display=x.dataset.t.includes(k)?'flex':'none'})};
   $('#okf').onclick=()=>{const on=new Set($$('input:checked',D).map(x=>x.value));l.ids=[...l.ids.filter(i=>on.has(i)),...[...on].filter(i=>!l.ids.includes(i))];saveL(l);shut();render();toast(`${l.name} : ${nT(l.ids.length)}`)}}
-function qSheet(){const up=queue.slice(qi+1,qi+101).map((i,k)=>[byId.get(i),qi+1+k]).filter(x=>x[0]),c=cur();sheet(`<h3>En cours</h3>${c?row(c):''}<h3>À suivre</h3>${up.length?up.map(([s,i])=>`<div class="row"><button class="hit" data-a="jump" data-id="${i}">${cov(s)}<span class="w"><b class="t">${esc(s.title)}</b><small class="t">${esc(s.artist)}</small></span></button><button class="ic" data-a="unq" data-id="${i}" aria-label="Retirer de la file">${I('trash')}</button></div>`).join(''):'<p class="dim">Rien après ce titre.</p>'}`)}
+function qSheet(){
+  const c=cur(),line=(s,go,rm,i)=>`<div class="row"><button class="hit" data-a="${go}" data-id="${i}">${cov(s)}<span class="w"><b class="t">${esc(s.title)}</b><small class="t">${esc(s.artist)}</small></span></button><button class="ic" data-a="${rm}" data-id="${i}" aria-label="Retirer ${esc(s.title)} de la file">${I('trash')}</button></div>`;
+  const mine=uq.map((i,k)=>[byId.get(i),k]).filter(x=>x[0]),up=queue.slice(qi+1,qi+101).map((i,k)=>[byId.get(i),qi+1+k]).filter(x=>x[0]);
+  sheet(`<h3>En cours</h3>${c?row(c):''}${mine.length?`<h3>Dans ta file d’attente</h3>${mine.map(([s,k])=>line(s,'jumpq','unuq',k)).join('')}`:''}${up.length||!mine.length?`<h3>${mine.length?'Ensuite':'À suivre'}</h3>`:''}${up.map(([s,i])=>line(s,'jump','unq',i)).join('')||(mine.length?'':'<p class="dim">Rien après ce titre.</p>')}`)}
 function editSong(s){sheet(`<form><h3>Modifier les infos</h3>${[['title','Titre'],['artist','Artiste'],['album','Album']].map(([k,n])=>`<label>${n}<input class="field" id="e-${k}" value="${esc(s[k])}" maxlength="120" autocomplete="off" ${k==='title'?'required':''}></label>`).join('')}<div class="end"><button type="button" class="pill s" data-a="shut">Annuler</button><button class="pill">Enregistrer</button></div></form>`);$('form',D).onsubmit=e=>{e.preventDefault();s.title=$('#e-title').value.trim()||s.title;s.artist=$('#e-artist').value.trim()||'Artiste inconnu';s.album=$('#e-album').value.trim();put('songs',s);shut();render();paint();session()}}
 async function remove(id){
   const s=byId.get(id),f=await get('files',id),was=lists.filter(l=>l.ids.includes(id)).map(l=>[l,l.ids.slice()]);
   if(queue[qi]===id){const n=step(1);if(n>=0&&n!==qi&&!A.paused)load(n);else if(queue.length>1){A.pause();load(n>=0&&n!==qi?n:0,false)}else stop()}
-  songs=songs.filter(x=>x.id!==id);idx();const c=queue[qi];queue=queue.filter(x=>x!==id);base=base.filter(x=>x!==id);qi=queue.indexOf(c);if(qi<0&&queue.length)stop();
+  songs=songs.filter(x=>x.id!==id);idx();const c=queue[qi];queue=queue.filter(x=>x!==id);uq=uq.filter(x=>x!==id);base=base.filter(x=>x!==id);qi=queue.indexOf(c);if(qi<0&&queue.length)stop();
   was.forEach(([l])=>{l.ids=l.ids.filter(i=>i!==id);saveL(l)});await del('songs',id);await del('files',id);keep();ahead();render();paint();
   toast('Titre supprimé',['Annuler',async()=>{if(f)await put('files',f);await put('songs',s);songs.push(s);idx();was.forEach(([l,ids])=>{l.ids=ids;saveL(l)});render()}],7000)}
 
@@ -481,12 +488,12 @@ pp:toggle,next,prev,back10:()=>jumpBy(-10),fwd10:()=>jumpBy(10),shuf:setShuf,rep
 menu:(id,b)=>{const s=byId.get(id),l=b.dataset.l;sheet(`<div class="it">${cov(s)}<span style="flex:1"><b class="t" style="display:block">${esc(s.title)}</b><small class="t dim" style="display:block">${esc(s.artist)}</small></span></div>${it('like',s.like?'heart':'hearto',s.like?'Retirer des Titres likés':'Ajouter aux Titres likés',id,s.like?'on':'')}${it('addto','plus','Ajouter à une playlist',id)}${l&&l!=='likes'?it('outof','trash','Retirer de cette playlist',id,'',l):''}${it('qnext','queue','Lire juste après',id)}${it('qend','queue','Ajouter à la file d’attente',id)}${it('artist','user','Voir l’artiste',s.artist)}${s.album?it('album','disc','Voir l’album',s.album):''}${it('edit','edit','Modifier les infos',id)}${it('photo','photo','Changer la photo',id)}${it('rm','trash','Supprimer de l’appareil',id,'bad')}`)},
 addto:addTo,newwith:id=>newList([id]),toggleIn:(id,b)=>{const l=listOf(b.dataset.l),h=l.ids.includes(id);l.ids=h?l.ids.filter(i=>i!==id):[...l.ids,id];saveL(l);shut();render();toast(h?`Retiré de ${l.name}`:`Ajouté à ${l.name}`)},
 outof:(id,b)=>{const l=listOf(b.dataset.l),o=l.ids;l.ids=o.filter(i=>i!==id);saveL(l);shut();render();toast(`Retiré de ${l.name}`,['Annuler',()=>{l.ids=o;saveL(l);render()}],6000)},
-qnext:id=>{shut();if(!cur())return playList([id],id);queue.splice(qi+1,0,id);ahead();keep();toast('Sera lu juste après')},qend:id=>{shut();if(!cur())return playList([id],id);queue.push(id);ahead();keep();toast('Ajouté à la file')},
+qnext:id=>{shut();if(!cur())return playList([id],id);uq.unshift(id);ahead();keep();toast('Sera lu juste après',['Voir la file',qSheet],5000)},qend:id=>{shut();if(!cur())return playList([id],id);uq.push(id);ahead();keep();toast(uq.length>1?`Ajouté à la file, en position ${uq.length}`:'Ajouté à la file, sera lu juste après',['Voir la file',qSheet],5000)},
 edit:id=>editSong(byId.get(id)),photo:id=>{shut();picFor=id;$('#pic').click()},rm:id=>{shut();remove(id)},newlist:()=>newList(),fill,
 listmenu:id=>sheet(`<h3>${esc(listOf(id).name)}</h3>${it('fill','plus','Ajouter des titres',id)}${it('ren','edit','Renommer',id)}${it('dell','trash','Supprimer la playlist',id,'bad')}`),
 ren:id=>{const l=listOf(id);ask('Renommer la playlist',l.name,n=>{l.name=n;saveL(l);render()})},
 dell:id=>{const l=listOf(id);shut();lists=lists.filter(x=>x!==l);del('lists',id);X.back();toast('Playlist supprimée',['Annuler',()=>{lists.push(l);saveL(l);render()}],7000)},
-queue:qSheet,jump:i=>{shut();load(+i)},unq:i=>{queue.splice(+i,1);ahead();keep();qSheet()},
+queue:qSheet,jump:i=>{shut();load(+i)},jumpq:k=>{shut();playQueued(+k)},unuq:k=>{uq.splice(+k,1);ahead();keep();qSheet()},unq:i=>{queue.splice(+i,1);ahead();keep();qSheet()},
 sleep:()=>sheet(`<h3>Minuterie de sommeil</h3>${sleepAt?`<p class="dim">Arrêt à ${new Date(sleepAt).toLocaleTimeString('fr',{hour:'2-digit',minute:'2-digit'})}</p>`:''}${[15,30,45,60].map(m=>it('sl','moon',`${m} minutes`,m)).join('')}${it('sl','note','À la fin de ce titre','end',sleepEnd?'on':'')}${sleepAt||sleepEnd?it('sl','trash','Désactiver','off','bad'):''}`),
 sl:v=>{shut();sleepEnd=v==='end';sleepAt=+v?Date.now()+v*6e4:0;paint();toast(v==='off'?'Minuterie désactivée':v==='end'?'Arrêt à la fin du titre':`Arrêt dans ${v} minutes`)},shut
 };
@@ -515,7 +522,7 @@ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch((
   lists.sort((a,b)=>a.at-b.at);idx();
   const hot=window.claude?.hot,boot=d=>{if(d?.view)view=d.view;if(d?.back)back=d.back;if(d?.q)q=d.q;
     const l=ls.get('last',null);render();
-    if(l?.queue?.length){const c=l.queue[l.qi];queue=l.queue.filter(i=>byId.has(i));base=(l.base||[]).filter(i=>byId.has(i));qi=queue.indexOf(c);from=l.from||'';if(qi>=0)load(qi,false,l.at||0);else queue=[]}};
+    if(l?.queue?.length){const c=l.queue[l.qi];queue=l.queue.filter(i=>byId.has(i));base=(l.base||[]).filter(i=>byId.has(i));uq=(l.uq||[]).filter(i=>byId.has(i));qi=queue.indexOf(c);from=l.from||'';if(qi>=0)load(qi,false,l.at||0);else queue=[]}};
   hot?.snapshot?.(()=>({view,q,back}));hot?.ready?hot.ready(boot):boot(hot?.data??{});
 })();
 }
